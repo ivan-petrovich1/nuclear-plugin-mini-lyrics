@@ -69,8 +69,6 @@ const DEFAULT_CONFIG: PluginConfig = {
   useLrclibFallback: true,
 };
 
-// --- LRC parsing & matching utilities ---
-
 const parseLrc = (lrc: string): LrcLine[] => {
   const lines: LrcLine[] = [];
   const rawLines = lrc.split(/\r?\n/);
@@ -222,8 +220,6 @@ const pickBestLrcCandidate = (
 
   return best;
 };
-
-// --- Runtime State & Lyrics Cache ---
 
 const lyricsCache = new Map<string, ResolvedLyrics>();
 let lrclibCooldownUntil = 0;
@@ -386,7 +382,7 @@ const resolveLyricsForCurrentTrack = async (
   if (!track) {
     runtime.lyrics = null;
     runtime.loading = false;
-    renderOverlay();
+    syncOverlayStructure();
     notifyListeners();
     return;
   }
@@ -396,14 +392,14 @@ const resolveLyricsForCurrentTrack = async (
   if (cached) {
     runtime.lyrics = cached;
     runtime.loading = false;
-    renderOverlay();
+    syncOverlayStructure();
     notifyListeners();
     return;
   }
 
   runtime.lyrics = null;
   runtime.loading = true;
-  renderOverlay();
+  syncOverlayStructure();
   notifyListeners();
 
   let resolved: ResolvedLyrics | null = null;
@@ -476,15 +472,55 @@ const resolveLyricsForCurrentTrack = async (
   } else {
     runtime.lyrics = null;
   }
-  renderOverlay();
+  syncOverlayStructure();
   notifyListeners();
 };
 
-// --- Safe DOM Overlay Renderer (zero innerHTML) ---
+type OverlayRefs = {
+  mode: OverlayMode;
+  trackKey: string;
+  lyricsRef: ResolvedLyrics | null;
+  loading: boolean;
+  showControls: boolean;
+  showNextLine: boolean;
+  fontSize: number;
+  playPauseBtn: HTMLButtonElement | null;
+  lastStatus: PlaybackState['status'] | null;
+  lastActiveIdx: number;
+  mainSpan: HTMLSpanElement | null;
+  nextSpan: HTMLSpanElement | null;
+  progressWrap: HTMLDivElement | null;
+  progressFill: HTMLDivElement | null;
+  lastPctStr: string;
+  lineButtons: HTMLButtonElement[];
+  offsetLabelBtn: HTMLButtonElement | null;
+  lastOffsetSec: number;
+};
 
 let overlayEl: HTMLDivElement | null = null;
+let overlayRefs: OverlayRefs | null = null;
 let dragCleanup: (() => void) | null = null;
-let lastActiveLineIdxRendered = -2;
+let lastNotifiedActiveIdx = -2;
+let lastNotifiedStatus: PlaybackState['status'] | null = null;
+
+const getCurrentActiveIdx = (): number => {
+  const synced = runtime.lyrics?.synced ?? [];
+  if (synced.length === 0) {
+    return -1;
+  }
+  return getActiveLyricIndex(synced, getEffectiveSeekSec() + runtime.offsetSec);
+};
+
+const notifyIfChanged = () => {
+  const activeIdx = getCurrentActiveIdx();
+  const status = runtime.playback.status;
+  if (activeIdx === lastNotifiedActiveIdx && status === lastNotifiedStatus) {
+    return;
+  }
+  lastNotifiedActiveIdx = activeIdx;
+  lastNotifiedStatus = status;
+  notifyListeners();
+};
 
 const ensureStyles = () => {
   if (typeof document === 'undefined') {
@@ -618,6 +654,7 @@ const removeOverlayDom = () => {
     dragCleanup();
     dragCleanup = null;
   }
+  overlayRefs = null;
   if (overlayEl) {
     overlayEl.remove();
     overlayEl = null;
@@ -655,7 +692,113 @@ const applyOverlayPosition = (root: HTMLDivElement) => {
   }
 };
 
-const renderOverlay = () => {
+const updateOverlayLive = () => {
+  const refs = overlayRefs;
+  if (!refs || !overlayEl || !runtime.config.enabled || !runtime.track) {
+    return;
+  }
+
+  const status = runtime.playback.status;
+  if (refs.playPauseBtn && status !== refs.lastStatus) {
+    refs.lastStatus = status;
+    const isPlaying = status === 'playing';
+    refs.playPauseBtn.textContent = isPlaying ? '⏸' : '▶';
+    refs.playPauseBtn.title = isPlaying ? 'Pause' : 'Play';
+    refs.playPauseBtn.setAttribute('aria-label', isPlaying ? 'Pause' : 'Play');
+  }
+
+  const synced = runtime.lyrics?.synced ?? [];
+  const plain = runtime.lyrics?.plain ?? [];
+  const effectiveSeek = getEffectiveSeekSec() + runtime.offsetSec;
+  const activeIdx = getActiveLyricIndex(synced, effectiveSeek);
+
+  if (refs.mode === 'bar') {
+    if (refs.progressWrap && refs.progressFill) {
+      if (runtime.playback.duration > 0) {
+        refs.progressWrap.style.display = 'block';
+        const pct = Math.min(
+          100,
+          Math.max(
+            0,
+            (getEffectiveSeekSec() / runtime.playback.duration) * 100,
+          ),
+        );
+        const pctStr = `${(Math.round(pct * 5) / 5).toFixed(1)}%`;
+        if (pctStr !== refs.lastPctStr) {
+          refs.lastPctStr = pctStr;
+          refs.progressFill.style.width = pctStr;
+        }
+      } else if (refs.lastPctStr !== 'hidden') {
+        refs.lastPctStr = 'hidden';
+        refs.progressWrap.style.display = 'none';
+      }
+    }
+
+    if (activeIdx !== refs.lastActiveIdx && !runtime.loading) {
+      refs.lastActiveIdx = activeIdx;
+      const currentLine = activeIdx >= 0 ? synced[activeIdx] : synced[0];
+      const nextLine =
+        activeIdx >= 0 && activeIdx + 1 < synced.length
+          ? synced[activeIdx + 1]
+          : undefined;
+
+      if (refs.mainSpan) {
+        if (currentLine) {
+          refs.mainSpan.textContent = currentLine.text;
+          refs.mainSpan.style.opacity = '1';
+        } else if (plain.length > 0) {
+          refs.mainSpan.textContent = plain[0];
+          refs.mainSpan.style.opacity = '1';
+        } else {
+          refs.mainSpan.textContent = `${runtime.track.title} — No synced lyrics`;
+          refs.mainSpan.style.opacity = '0.65';
+        }
+      }
+      if (refs.nextSpan) {
+        if (refs.showNextLine && nextLine?.text) {
+          refs.nextSpan.textContent = `• ${nextLine.text}`;
+          refs.nextSpan.style.display = 'inline';
+        } else {
+          refs.nextSpan.textContent = '';
+          refs.nextSpan.style.display = 'none';
+        }
+      }
+    }
+    return;
+  }
+
+  if (refs.offsetLabelBtn && runtime.offsetSec !== refs.lastOffsetSec) {
+    refs.lastOffsetSec = runtime.offsetSec;
+    refs.offsetLabelBtn.textContent = `${runtime.offsetSec >= 0 ? '+' : ''}${runtime.offsetSec.toFixed(1)}s`;
+  }
+
+  if (activeIdx !== refs.lastActiveIdx && synced.length > 0) {
+    const prevIdx = refs.lastActiveIdx;
+    refs.lastActiveIdx = activeIdx;
+
+    if (prevIdx >= 0 && prevIdx < refs.lineButtons.length) {
+      const prevBtn = refs.lineButtons[prevIdx];
+      prevBtn.className = 'nml-line-btn';
+    }
+    for (let i = 0; i < refs.lineButtons.length; i++) {
+      const btn = refs.lineButtons[i];
+      if (i === activeIdx) {
+        btn.className = 'nml-line-btn nml-line-active';
+        btn.style.opacity = '1';
+      } else {
+        btn.style.opacity = i < activeIdx ? '0.45' : '0.78';
+      }
+    }
+    if (activeIdx >= 0 && activeIdx < refs.lineButtons.length) {
+      refs.lineButtons[activeIdx].scrollIntoView({
+        block: 'center',
+        behavior: 'smooth',
+      });
+    }
+  }
+};
+
+const syncOverlayStructure = () => {
   if (typeof document === 'undefined') {
     return;
   }
@@ -668,13 +811,32 @@ const renderOverlay = () => {
 
   ensureStyles();
 
+  const isFirstMount = !overlayEl;
   if (!overlayEl) {
     overlayEl = document.createElement('div');
     overlayEl.id = OVERLAY_ROOT_ID;
     document.body.appendChild(overlayEl);
   }
   overlayEl.style.display = 'block';
-  applyOverlayPosition(overlayEl);
+  if (isFirstMount) {
+    applyOverlayPosition(overlayEl);
+  }
+
+  const trackKey = `${runtime.itemId ?? ''}::${runtime.track.title ?? ''}`;
+  const refs = overlayRefs;
+  if (
+    refs &&
+    refs.mode === runtime.config.mode &&
+    refs.trackKey === trackKey &&
+    refs.lyricsRef === runtime.lyrics &&
+    refs.loading === runtime.loading &&
+    refs.showControls === runtime.config.showControls &&
+    refs.showNextLine === runtime.config.showNextLine &&
+    refs.fontSize === runtime.config.fontSize
+  ) {
+    updateOverlayLive();
+    return;
+  }
 
   if (dragCleanup) {
     dragCleanup();
@@ -686,15 +848,29 @@ const renderOverlay = () => {
   }
 
   const api = activeApi;
-  const effectiveSeek = getEffectiveSeekSec() + runtime.offsetSec;
   const synced = runtime.lyrics?.synced ?? [];
   const plain = runtime.lyrics?.plain ?? [];
-  const activeIdx = getActiveLyricIndex(synced, effectiveSeek);
-  const currentLine = activeIdx >= 0 ? synced[activeIdx] : synced[0];
-  const nextLine =
-    activeIdx >= 0 && activeIdx + 1 < synced.length
-      ? synced[activeIdx + 1]
-      : undefined;
+
+  const nextRefs: OverlayRefs = {
+    mode: runtime.config.mode,
+    trackKey,
+    lyricsRef: runtime.lyrics,
+    loading: runtime.loading,
+    showControls: runtime.config.showControls,
+    showNextLine: runtime.config.showNextLine,
+    fontSize: runtime.config.fontSize,
+    playPauseBtn: null,
+    lastStatus: null,
+    lastActiveIdx: -2,
+    mainSpan: null,
+    nextSpan: null,
+    progressWrap: null,
+    progressFill: null,
+    lastPctStr: '',
+    lineButtons: [],
+    offsetLabelBtn: null,
+    lastOffsetSec: Number.NaN,
+  };
 
   if (runtime.config.mode === 'bar') {
     const bar = document.createElement('div');
@@ -730,30 +906,24 @@ const renderOverlay = () => {
     mainSpan.style.whiteSpace = 'nowrap';
     mainSpan.style.overflow = 'hidden';
     mainSpan.style.textOverflow = 'ellipsis';
-
     if (runtime.loading) {
       mainSpan.textContent = `Loading lyrics for ${runtime.track.title}...`;
       mainSpan.style.opacity = '0.7';
-    } else if (currentLine) {
-      mainSpan.textContent = currentLine.text;
-    } else if (plain.length > 0) {
-      mainSpan.textContent = plain[0];
-    } else {
-      mainSpan.textContent = `${runtime.track.title} — No synced lyrics`;
-      mainSpan.style.opacity = '0.65';
     }
     textWrap.appendChild(mainSpan);
+    nextRefs.mainSpan = mainSpan;
 
-    if (runtime.config.showNextLine && nextLine?.text) {
+    if (runtime.config.showNextLine) {
       const nextSpan = document.createElement('span');
-      nextSpan.textContent = `• ${nextLine.text}`;
       nextSpan.style.fontSize = `${Math.max(11, runtime.config.fontSize - 2)}px`;
       nextSpan.style.opacity = '0.5';
       nextSpan.style.whiteSpace = 'nowrap';
       nextSpan.style.overflow = 'hidden';
       nextSpan.style.textOverflow = 'ellipsis';
       nextSpan.style.maxWidth = '200px';
+      nextSpan.style.display = 'none';
       textWrap.appendChild(nextSpan);
+      nextRefs.nextSpan = nextSpan;
     }
 
     bar.appendChild(textWrap);
@@ -770,15 +940,11 @@ const renderOverlay = () => {
           void api.Queue.goToPrevious();
         }),
       );
-      actions.appendChild(
-        makeBtn(
-          runtime.playback.status === 'playing' ? '⏸' : '▶',
-          runtime.playback.status === 'playing' ? 'Pause' : 'Play',
-          () => {
-            void api.Playback.toggle();
-          },
-        ),
-      );
+      const playBtn = makeBtn('▶', 'Play', () => {
+        void api.Playback.toggle();
+      });
+      nextRefs.playPauseBtn = playBtn;
+      actions.appendChild(playBtn);
       actions.appendChild(
         makeBtn('⏭', 'Next track', () => {
           void api.Queue.goToNext();
@@ -790,7 +956,7 @@ const renderOverlay = () => {
       makeBtn('⤢', 'Expand Mini Lyrics Card', () => {
         runtime.config.mode = 'card';
         void api.Settings.set(SETTING_IDS.MODE, 'card');
-        renderOverlay();
+        syncOverlayStructure();
         notifyListeners();
       }),
     );
@@ -798,42 +964,37 @@ const renderOverlay = () => {
       makeBtn('✕', 'Hide Mini Lyrics', () => {
         runtime.config.enabled = false;
         void api.Settings.set(SETTING_IDS.ENABLED, false);
-        renderOverlay();
+        syncOverlayStructure();
         notifyListeners();
       }),
     );
 
     bar.appendChild(actions);
 
-    if (runtime.playback.duration > 0) {
-      const pct = Math.min(
-        100,
-        Math.max(
-          0,
-          (getEffectiveSeekSec() / runtime.playback.duration) * 100,
-        ),
-      );
-      const progress = document.createElement('div');
-      progress.style.position = 'absolute';
-      progress.style.left = '14px';
-      progress.style.right = '14px';
-      progress.style.bottom = '0';
-      progress.style.height = '2px';
-      progress.style.background = 'rgba(255,255,255,0.08)';
-      const fill = document.createElement('div');
-      fill.style.height = '100%';
-      fill.style.width = `${pct.toFixed(1)}%`;
-      fill.style.background = 'var(--primary, #22c55e)';
-      progress.appendChild(fill);
-      bar.appendChild(progress);
-    }
+    const progress = document.createElement('div');
+    progress.style.position = 'absolute';
+    progress.style.left = '14px';
+    progress.style.right = '14px';
+    progress.style.bottom = '0';
+    progress.style.height = '2px';
+    progress.style.background = 'rgba(255,255,255,0.08)';
+    progress.style.display = 'none';
+    const fill = document.createElement('div');
+    fill.style.height = '100%';
+    fill.style.width = '0%';
+    fill.style.background = 'var(--primary, #22c55e)';
+    progress.appendChild(fill);
+    bar.appendChild(progress);
+    nextRefs.progressWrap = progress;
+    nextRefs.progressFill = fill;
 
     overlayEl.appendChild(bar);
     dragCleanup = attachDrag(bar, overlayEl);
+    overlayRefs = nextRefs;
+    updateOverlayLive();
     return;
   }
 
-  // --- Expanded Card Mode ---
   const card = document.createElement('div');
   card.className = 'nml-surface';
   card.style.width = 'min(340px, calc(100vw - 24px))';
@@ -886,7 +1047,7 @@ const renderOverlay = () => {
     makeBtn('⤡', 'Collapse to Lyric Bar', () => {
       runtime.config.mode = 'bar';
       void api.Settings.set(SETTING_IDS.MODE, 'bar');
-      renderOverlay();
+      syncOverlayStructure();
       notifyListeners();
     }),
   );
@@ -894,14 +1055,13 @@ const renderOverlay = () => {
     makeBtn('✕', 'Hide Mini Lyrics', () => {
       runtime.config.enabled = false;
       void api.Settings.set(SETTING_IDS.ENABLED, false);
-      renderOverlay();
+      syncOverlayStructure();
       notifyListeners();
     }),
   );
   header.appendChild(headerBtns);
   card.appendChild(header);
 
-  // Lyrics scroll area
   const body = document.createElement('div');
   body.style.flex = '1';
   body.style.overflowY = 'auto';
@@ -909,8 +1069,6 @@ const renderOverlay = () => {
   body.style.display = 'flex';
   body.style.flexDirection = 'column';
   body.style.gap = '2px';
-
-  let activeButtonEl: HTMLButtonElement | null = null;
 
   if (runtime.loading) {
     const loadingEl = document.createElement('div');
@@ -921,23 +1079,18 @@ const renderOverlay = () => {
     loadingEl.style.opacity = '0.68';
     body.appendChild(loadingEl);
   } else if (synced.length > 0) {
-    synced.forEach((line, idx) => {
+    synced.forEach((line) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className =
-        idx === activeIdx ? 'nml-line-btn nml-line-active' : 'nml-line-btn';
+      btn.className = 'nml-line-btn';
       btn.style.fontSize = `${runtime.config.fontSize}px`;
-      if (idx !== activeIdx) {
-        btn.style.opacity = idx < activeIdx ? '0.45' : '0.78';
-      }
+      btn.style.opacity = '0.78';
       btn.textContent = line.text;
       btn.title = 'Click to seek to this line';
       btn.addEventListener('click', () => {
         void api.Playback.seekTo(Math.max(0, line.timeSec - runtime.offsetSec));
       });
-      if (idx === activeIdx) {
-        activeButtonEl = btn;
-      }
+      nextRefs.lineButtons.push(btn);
       body.appendChild(btn);
     });
   } else if (plain.length > 0) {
@@ -961,7 +1114,6 @@ const renderOverlay = () => {
 
   card.appendChild(body);
 
-  // Footer with offset + playback controls
   const footer = document.createElement('div');
   footer.style.display = 'flex';
   footer.style.alignItems = 'center';
@@ -979,24 +1131,21 @@ const renderOverlay = () => {
   offsetControls.appendChild(
     makeBtn('−0.5s', 'Delay lyrics by 0.5s', () => {
       runtime.offsetSec = Number((runtime.offsetSec - 0.5).toFixed(1));
-      renderOverlay();
+      updateOverlayLive();
       notifyListeners();
     }),
   );
-  const offsetLabel = makeBtn(
-    `${runtime.offsetSec >= 0 ? '+' : ''}${runtime.offsetSec.toFixed(1)}s`,
-    'Reset timing offset',
-    () => {
-      runtime.offsetSec = 0;
-      renderOverlay();
-      notifyListeners();
-    },
-  );
+  const offsetLabel = makeBtn('+0.0s', 'Reset timing offset', () => {
+    runtime.offsetSec = 0;
+    updateOverlayLive();
+    notifyListeners();
+  });
+  nextRefs.offsetLabelBtn = offsetLabel;
   offsetControls.appendChild(offsetLabel);
   offsetControls.appendChild(
     makeBtn('+0.5s', 'Advance lyrics by 0.5s', () => {
       runtime.offsetSec = Number((runtime.offsetSec + 0.5).toFixed(1));
-      renderOverlay();
+      updateOverlayLive();
       notifyListeners();
     }),
   );
@@ -1012,15 +1161,11 @@ const renderOverlay = () => {
         void api.Queue.goToPrevious();
       }),
     );
-    playbackControls.appendChild(
-      makeBtn(
-        runtime.playback.status === 'playing' ? '⏸' : '▶',
-        runtime.playback.status === 'playing' ? 'Pause' : 'Play',
-        () => {
-          void api.Playback.toggle();
-        },
-      ),
-    );
+    const playBtn = makeBtn('▶', 'Play', () => {
+      void api.Playback.toggle();
+    });
+    nextRefs.playPauseBtn = playBtn;
+    playbackControls.appendChild(playBtn);
     playbackControls.appendChild(
       makeBtn('⏭', 'Next track', () => {
         void api.Queue.goToNext();
@@ -1032,14 +1177,9 @@ const renderOverlay = () => {
   card.appendChild(footer);
   overlayEl.appendChild(card);
   dragCleanup = attachDrag(header, overlayEl);
-
-  if (activeButtonEl && activeIdx !== lastActiveLineIdxRendered) {
-    lastActiveLineIdxRendered = activeIdx;
-    activeButtonEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }
+  overlayRefs = nextRefs;
+  updateOverlayLive();
 };
-
-// --- React Settings Widget & Sidebar View ---
 
 const useRuntimeSnapshot = () => {
   const [, setTick] = useState(0);
@@ -1066,7 +1206,7 @@ const MiniLyricsSettingsWidget: React.FC<{ api: NuclearPluginAPI }> = ({
           const next = !snap.config.enabled;
           runtime.config.enabled = next;
           void api.Settings.set(SETTING_IDS.ENABLED, next);
-          renderOverlay();
+          syncOverlayStructure();
           notifyListeners();
         }}
         style={{
@@ -1090,7 +1230,7 @@ const MiniLyricsSettingsWidget: React.FC<{ api: NuclearPluginAPI }> = ({
             snap.config.mode === 'bar' ? 'card' : 'bar';
           runtime.config.mode = next;
           void api.Settings.set(SETTING_IDS.MODE, next);
-          renderOverlay();
+          syncOverlayStructure();
           notifyListeners();
         }}
         style={{
@@ -1111,7 +1251,9 @@ const MiniLyricsSettingsWidget: React.FC<{ api: NuclearPluginAPI }> = ({
         type="button"
         onClick={() => {
           runtime.dragPos = null;
-          renderOverlay();
+          if (overlayEl) {
+            applyOverlayPosition(overlayEl);
+          }
           notifyListeners();
         }}
         style={{
@@ -1210,7 +1352,7 @@ const MiniLyricsSidebarView: React.FC<{
               className="nml-btn"
               onClick={() => {
                 runtime.offsetSec = Number((runtime.offsetSec - 0.5).toFixed(1));
-                renderOverlay();
+                updateOverlayLive();
                 notifyListeners();
               }}
             >
@@ -1225,7 +1367,7 @@ const MiniLyricsSidebarView: React.FC<{
               className="nml-btn"
               onClick={() => {
                 runtime.offsetSec = Number((runtime.offsetSec + 0.5).toFixed(1));
-                renderOverlay();
+                updateOverlayLive();
                 notifyListeners();
               }}
             >
@@ -1305,8 +1447,6 @@ const MiniLyricsSidebarView: React.FC<{
     </div>
   );
 };
-
-// --- Lifecycle Setup & Teardown ---
 
 const registerSettings = async (api: NuclearPluginAPI) => {
   await api.Settings.register([
@@ -1499,11 +1639,15 @@ const miniLyricsPlugin: NuclearPlugin = {
     const subscribeSetting = <T,>(
       id: string,
       apply: (val: T | undefined) => void,
+      reposition = false,
     ) => {
       unsubscribers.push(
         api.Settings.subscribe(id, (v) => {
           apply(v as T | undefined);
-          renderOverlay();
+          syncOverlayStructure();
+          if (reposition && overlayEl) {
+            applyOverlayPosition(overlayEl);
+          }
           notifyListeners();
         }),
       );
@@ -1515,19 +1659,27 @@ const miniLyricsPlugin: NuclearPlugin = {
     subscribeSetting<string>(SETTING_IDS.MODE, (v) => {
       runtime.config.mode = v === 'card' ? 'card' : 'bar';
     });
-    subscribeSetting<string>(SETTING_IDS.POSITION, (v) => {
-      runtime.config.position = v === 'top' ? 'top' : 'bottom';
-    });
+    subscribeSetting<string>(
+      SETTING_IDS.POSITION,
+      (v) => {
+        runtime.config.position = v === 'top' ? 'top' : 'bottom';
+      },
+      true,
+    );
     subscribeSetting<number>(SETTING_IDS.FONT_SIZE, (v) => {
       if (typeof v === 'number') {
         runtime.config.fontSize = v;
       }
     });
-    subscribeSetting<number>(SETTING_IDS.OPACITY, (v) => {
-      if (typeof v === 'number') {
-        runtime.config.opacity = v;
-      }
-    });
+    subscribeSetting<number>(
+      SETTING_IDS.OPACITY,
+      (v) => {
+        if (typeof v === 'number') {
+          runtime.config.opacity = v;
+        }
+      },
+      true,
+    );
     subscribeSetting<boolean>(SETTING_IDS.SHOW_CONTROLS, (v) => {
       runtime.config.showControls = v ?? DEFAULT_CONFIG.showControls;
     });
@@ -1547,7 +1699,7 @@ const miniLyricsPlugin: NuclearPlugin = {
       runtime.itemId = nextId;
       runtime.track = nextTrack;
       runtime.offsetSec = 0;
-      lastActiveLineIdxRendered = -2;
+      lastNotifiedActiveIdx = -2;
       void resolveLyricsForCurrentTrack(api, nextTrack);
     };
 
@@ -1556,8 +1708,8 @@ const miniLyricsPlugin: NuclearPlugin = {
       api.Playback.subscribe((state) => {
         runtime.playback = state;
         lastPlaybackUpdateAt = Date.now();
-        renderOverlay();
-        notifyListeners();
+        updateOverlayLive();
+        notifyIfChanged();
       }),
     );
 
@@ -1568,7 +1720,8 @@ const miniLyricsPlugin: NuclearPlugin = {
     runtime.playback = playbackState;
     lastPlaybackUpdateAt = Date.now();
     handleQueueItem(currentItem);
-    renderOverlay();
+    syncOverlayStructure();
+    notifyIfChanged();
 
     interpolationTimer = setInterval(() => {
       if (!runtime.config.enabled || runtime.playback.status !== 'playing') {
@@ -1577,8 +1730,8 @@ const miniLyricsPlugin: NuclearPlugin = {
       if ((runtime.lyrics?.synced.length ?? 0) === 0) {
         return;
       }
-      renderOverlay();
-      notifyListeners();
+      updateOverlayLive();
+      notifyIfChanged();
     }, 150);
   },
 
