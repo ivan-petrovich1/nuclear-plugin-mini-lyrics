@@ -411,41 +411,53 @@ const resolveLyricsForCurrentTrack = async (
     }
 
     let plainFallback: ResolvedLyrics | null = null;
-    for (const entry of attributed) {
-      const candidateText =
-        typeof (entry.lyrics as { synced?: string }).synced === 'string'
-          ? (entry.lyrics as { synced?: string }).synced!
-          : typeof entry.lyrics.text === 'string'
-            ? entry.lyrics.text
-            : '';
+    let isInstrumental = false;
 
-      if (candidateText) {
-        const parsed = parseLrc(candidateText);
+    for (const entry of attributed) {
+      const lyr = entry.lyrics;
+      const source = entry.providerName || 'Nuclear Lyrics';
+
+      if (lyr.type === 'lineSynced' || lyr.type === 'wordSynced') {
+        const parsed: LrcLine[] = lyr.sections
+          .flatMap((section) => section.lines)
+          .map((line) => ({
+            timeSec: line.startMs / 1000,
+            text: line.segments
+              .map((seg) => seg.text)
+              .join('')
+              .trim(),
+          }))
+          .filter((line) => Number.isFinite(line.timeSec) && line.text.length > 0)
+          .sort((a, b) => a.timeSec - b.timeSec);
+
         if (parsed.length > 0) {
-          resolved = {
-            synced: parsed,
-            plain: [],
-            source: entry.providerName || 'Nuclear Lyrics',
-          };
+          resolved = { synced: parsed, plain: [], source };
           break;
         }
+      } else if (lyr.type === 'plain') {
         if (!plainFallback) {
-          const plain = candidateText
-            .split(/\r?\n/)
-            .map((l) => l.trim())
+          const plain = lyr.sections
+            .flatMap((section) => section.lines)
+            .map((line) =>
+              line.segments
+                .map((seg) => seg.text)
+                .join('')
+                .trim(),
+            )
             .filter(Boolean);
           if (plain.length > 0) {
-            plainFallback = {
-              synced: [],
-              plain,
-              source: entry.providerName || 'Nuclear Lyrics',
-            };
+            plainFallback = { synced: [], plain, source };
           }
+        }
+      } else if (lyr.type === 'instrumental') {
+        isInstrumental = true;
+        if (!plainFallback) {
+          plainFallback = { synced: [], plain: ['Instrumental'], source };
         }
       }
     }
 
-    if (!resolved && runtime.config.useLrclibFallback) {
+    if (!resolved && !isInstrumental && runtime.config.useLrclibFallback) {
       resolved = await fetchLrclibFallback(api, track);
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "nuclear-plugin-mini-lyrics",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Floating live synced lyrics bar and expandable mini lyrics card with click-to-seek, playback controls, timing offset, and LRCLIB fallback",
   "author": "ivan-petrovich1",
   "license": "AGPL-3.0-only",
