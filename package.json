@@ -1,7 +1,7 @@
 {
   "name": "nuclear-plugin-mini-lyrics",
   "version": "1.0.0",
-  "description": "Floating live synced lyrics bar and expandable mini lyrics card with click-to-seek, playback controls, timing offset, and LRCLIB fallback",
+  "description": "Live synced lyric ticker bar docked above Nuclear's player bar with click-to-open lyrics, bar toggle, and LRCLIB fallback",
   "author": "ivan-petrovich1",
   "license": "AGPL-3.0-only",
   "main": "index.tsx",

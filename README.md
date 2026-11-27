@@ -1,26 +1,22 @@
 # Mini Lyrics Player
 
-A floating live synced lyrics bar and expandable mini lyrics card for Nuclear, with click-to-seek, timing offset adjustment, playback controls, and automatic LRCLIB fallback.
+Shows a live synced lyric line bar docked right above Nuclear's seek bar and player bar, with a quick mic toggle button in the player bar.
 
 ## Features
 
-- **Compact Lyric Bar (`bar`):** Sleek, draggable floating lyric pill showing the current active synced lyric line, optional next-line preview, progress bar, and optional Prev / Play-Pause / Next controls.
-- **Expanded Mini Lyrics Card (`card`):** Draggable floating mini card (`340px × 420px`) displaying full scrollable synced lyrics with auto-scroll, **click any lyric line to seek**, timing offset (`-0.5s` / `0.0s` / `+0.5s`), and playback controls.
-- **Dedicated Sidebar View:** Open **Mini Lyrics** from the sidebar for an inline synced lyrics view with click-to-seek and overlay controls.
-- **Resilient Lyrics Resolution:** Uses your installed Nuclear lyrics providers first (`api.Lyrics.getLyricsForTrack`) and optionally falls back to LRCLIB (`https://lrclib.net`) with smart duration/title matching and HTTP 429/5xx cooldowns.
+- Live synced lyric line centered above the seek bar, plus an optional muted preview of the next line.
+- Click the lyric bar to jump straight to Nuclear's Lyrics view.
+- Quick hide button (`×`) on the right edge and a mic toggle icon in the player bar to show or hide the bar anytime.
+- Uses installed Nuclear lyrics providers (`api.Lyrics.getLyricsForTrack`) first and optionally falls back to LRCLIB (`https://lrclib.net`).
 
 ## Settings
 
-Configure under **Settings → Plugins → Mini Lyrics Player**:
-- **Show floating Mini Lyrics overlay** (`enabled`)
-- **Display mode** (`bar` or `card`)
-- **Default dock position** (`bottom` or `top`)
-- **Lyric text size** (`12px` – `28px`)
-- **Overlay opacity** (`50%` – `100%`)
-- **Show mini playback controls**
-- **Preview next lyric line in bar mode**
-- **Use LRCLIB fallback for synced lyrics**
+Configure under Settings -> Plugins -> Mini Lyrics Player:
+- Show live lyric bar above the player bar
+- Show next lyric line preview
+- Lyric bar text size (`11px` to `18px`)
+- Use LRCLIB fallback when no synced lyrics are provided
 
-## Permissions & Privacy
+## Permissions
 
-- `network`: When LRCLIB fallback is enabled and no local lyrics plugin returns synced lyrics, queries `https://lrclib.net/api/search` via Nuclear's `api.Http.fetch`.
+- `network`: When LRCLIB fallback is enabled and no local lyrics plugin returns synced lyrics, queries `https://lrclib.net/api/search` through `api.Http.fetch`.
