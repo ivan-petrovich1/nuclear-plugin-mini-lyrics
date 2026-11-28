@@ -881,7 +881,6 @@ const miniLyricsPlugin: NuclearPlugin = {
   async onEnable(api: NuclearPluginAPI) {
     teardown();
     activeApi = api;
-    await registerSettings(api);
     await loadConfigFromSettings(api);
 
     ensureDomMounted();

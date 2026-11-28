@@ -1,6 +1,6 @@
 {
   "name": "nuclear-plugin-mini-lyrics",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Live synced lyric ticker bar docked above Nuclear's player bar with click-to-open lyrics, bar toggle, and LRCLIB fallback",
   "author": "ivan-petrovich1",
   "license": "AGPL-3.0-only",
